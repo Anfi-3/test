@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Headcount Movement Visualizer</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <h1>Headcount Movement Visualizer</h1>
+    <div class="container">
+        <div id="diagram-container"></div>
+        <div id="controls">
+            <h2>Load Groups from CSV</h2>
+            <input type="file" id="csv-file-input" accept=".csv">
+            <h2>Load Movements from CSV</h2>
+            <input type="file" id="csv-movements-input" accept=".csv">
+            <hr>
+            <h2>Movements</h2>
+            <div id="move-history"></div>
+            <hr>
+            <h3>Add New Movement</h3>
+            <form id="movement-form">
+                <label for="move-name">Move Name:</label>
+                <input type="text" id="move-name" required placeholder="e.g., Move 001">
+
+                <label for="move-date">Date (Optional):</label>
+                <input type="date" id="move-date">
+                
+                <label for="from-group">From:</label>
+                <select id="from-group" required></select>
+                
+                <label for="to-group">To:</label>
+                <select id="to-group" required></select>
+                
+                <label for="morning-count">Morning HC:</label>
+                <input type="number" id="morning-count" min="0" value="0">
+
+                <label for="evening-count">Evening HC:</label>
+                <input type="number" id="evening-count" min="0" value="0">
+                
+                <button type="submit">Add Movement</button>
+            </form>
+            <hr>
+            <h2>Timeline</h2>
+            <button id="filter-button">Filter Movements</button>
+            <div>
+                <input type="checkbox" id="toggle-arrows" checked>
+                <label for="toggle-arrows">Show Arrows</label>
+            </div>
+            <input type="range" id="timeline-slider" min="0" max="0" value="0" style="width: 100%;">
+            <p>Current State: <span id="timeline-label">Initial</span></p>
+        </div>
+    </div>
+
+    <div id="filter-modal" class="modal">
+        <div class="modal-content">
+            <span class="close-button">&times;</span>
+            <h2>Filter Movements</h2>
+            <div id="filter-checklist"></div>
+            <button id="apply-filter-button">Apply Filter</button>
+        </div>
+    </div>
+
+    <div id="logins-modal" class="modal">
+        <div class="modal-content">
+            <span class="close-button">&times;</span>
+            <h2 id="logins-group-name">Logins</h2>
+            <div id="logins-list"></div>
+        </div>
+    </div>
+
+    <div id="move-logins-modal" class="modal">
+        <div class="modal-content">
+            <span class="close-button">&times;</span>
+            <h2>Select Logins to Move</h2>
+            <div id="move-logins-checklist"></div>
+            <button id="confirm-move-logins-button">Confirm Move</button>
+        </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>

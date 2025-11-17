@@ -1,0 +1,10 @@
+GroupName,Login,Shift
+MX Phone,MXP_M1,Morning
+MX Phone,MXP_M2,Morning
+MX Phone,MXP_E1,Evening
+MX Chat,MXC_M1,Morning
+MX Chat,MXC_E1,Evening
+MX Chat,MXC_E2,Evening
+US Phone,USP_M1,Morning
+US Phone,USP_E1,Evening
+US Chat,USC_M1,Morning

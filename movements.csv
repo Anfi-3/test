@@ -1,0 +1,4 @@
+MoveName,Date,FromGroup,ToGroup,MorningCount,EveningCount
+Move 001,2025-11-16,MX Chat,MX Phone,10,0
+Move 002,2025-11-17,US Phone,US Chat,0,5
+Move 003,2025-11-18,MX Phone,US Phone,3,2
