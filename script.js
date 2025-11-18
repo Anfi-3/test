@@ -153,7 +153,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
         const morningMarker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
         morningMarker.setAttribute('id', 'arrow-morning');
-        Object.assign(morningMarker, { viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' });
+        morningMarker.setAttribute('viewBox', '0 0 10 10');
+        morningMarker.setAttribute('refX', '5');
+        morningMarker.setAttribute('refY', '5');
+        morningMarker.setAttribute('markerWidth', '6');
+        morningMarker.setAttribute('markerHeight', '6');
+        morningMarker.setAttribute('orient', 'auto-start-reverse');
         const morningPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         morningPath.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
         morningPath.setAttribute('fill', 'blue');
@@ -162,7 +167,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const eveningMarker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
         eveningMarker.setAttribute('id', 'arrow-evening');
-        Object.assign(eveningMarker, { viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' });
+        eveningMarker.setAttribute('viewBox', '0 0 10 10');
+        eveningMarker.setAttribute('refX', '5');
+        eveningMarker.setAttribute('refY', '5');
+        eveningMarker.setAttribute('markerWidth', '6');
+        eveningMarker.setAttribute('markerHeight', '6');
+        eveningMarker.setAttribute('orient', 'auto-start-reverse');
         const eveningPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         eveningPath.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
         eveningPath.setAttribute('fill', 'orange');
@@ -311,8 +321,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             const fromGroup = groups.find(g => g.id === fromGroupId);
-            if (fromGroup.hc.morning < morningCount || fromGroup.hc.evening < eveningCount) {
-                alert(`Not enough headcount in ${fromGroup.name} to move.`);
+            if (fromGroup.hc.morning < morningCount) {
+                alert(`Not enough headcount in ${fromGroup.name} for the morning shift to move.`);
+                return;
+            }
+            if (fromGroup.hc.evening < eveningCount) {
+                alert(`Not enough headcount in ${fromGroup.name} for the evening shift to move.`);
                 return;
             }
             allMovements.push({
