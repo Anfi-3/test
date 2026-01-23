@@ -1,0 +1,647 @@
+"""
+Meeting Generator 2.2.2
+=======================
+
+CHANGES IN VERSION 2.2.2:
+- Dynamic meeting subject assignment based on meeting name patterns
+- Added "Weekly Meeting-[TM]" support with week-based generation
+- Automatic Group NPT assignment (only 1-on-1s are non-group)
+- Enhanced template with Weekly Meeting option
+
+CHANGES IN VERSION 2.2.1:
+- Team meetings and 1on1s now populate "Avoid on Days" based on manager's days off from TM schedule
+- Days off format: "ddd, ddd" (e.g., "Mon, Sat" for pattern 1011110)
+
+CHANGES IN VERSION 2.2:
+- Fixed week calculation logic for proper Sunday-based weeks
+- Simplified week calculation: Week 1 contains January 1st, weeks run Sunday-Saturday
+- December 14, 2025 now correctly assigned to week 51 (not week 50)
+- Updated terminology from "NPT Test" to "NPT Input"
+- Enhanced template structure with proper data validation
+- Added comprehensive code documentation and comments
+
+HOW THE CODE WORKS:
+==================
+
+1. DATE HANDLING:
+   - Uses Sunday as first day of week (weekday 6 in Python's system)
+   - Week calculation: current.weekday() == 6 for Sunday, 0 for Monday, etc.
+   - Week numbers align with Sunday-Saturday ranges
+   - Week 1 always contains January 1st regardless of day
+
+2. MEETING GENERATION LOGIC:
+   - Loads NPT Input Excel with Extract, Meeting Details, User Details sheets
+   - Loads TM schedules CSV with working days and hours
+   - Generates meetings based on team member availability and TM schedules
+   - Huddle meetings: Generated for specific weekdays within date range
+   - Weekly meetings: Generated once per week per TM within date range
+   - Other meetings: Generated once per interval for each TM
+
+3. MEETING SUBJECT ASSIGNMENT:
+   - Monthly/Weekly meeting/huddle → Team Meeting
+   - 1on1 → 1-on-1
+   - ILT/SDL → Training
+   - Default → Team Meeting
+
+4. KEY FUNCTIONS:
+   - create_templates(): Creates sample Excel and CSV templates
+   - load_excel(): Validates and loads NPT input data
+   - load_csv(): Loads TM schedules with working days
+   - generate_meetings(): Main logic for meeting creation
+   - _get_*_date(): Helper functions for date calculations
+   - _get_meeting_subject(): Dynamic subject assignment
+
+5. WEEK CALCULATION FIX:
+   - OLD: Complex year boundary handling with multiple edge cases
+   - NEW: Simple calculation based on January 1st week start
+   - This ensures December 14, 2025 is correctly in week 51 (Dec 14-20)
+   - Week 50 correctly spans Dec 7-13, 2025
+   - Uses consistent Sunday-Saturday week boundaries
+"""
+
+import sys
+import os
+from datetime import datetime, timedelta, time
+
+try:
+    import pandas as pd
+    import openpyxl
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+    from tkcalendar import DateEntry
+except ImportError:
+    import subprocess
+    subprocess.run([sys.executable, "-m", "pip", "install", "pandas", "openpyxl", "tkcalendar", "--quiet"])
+    import pandas as pd
+    import openpyxl
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+    from tkcalendar import DateEntry
+
+file_path = None
+extract_df = None
+meeting_details_df = None
+tm_column = None
+unique_tms = None
+
+class MeetingGenerator:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("Bailey 2.2.2")
+        self.root.geometry("500x400")
+        # Set icon if available
+        try:
+            icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bailey-bridge-line-icon-illustration-vector.jpg")
+            if os.path.exists(icon_path):
+                from PIL import Image, ImageTk
+                img = Image.open(icon_path)
+                img = img.resize((32, 32), Image.Resampling.LANCZOS)
+                icon = ImageTk.PhotoImage(img)
+                self.root.iconphoto(False, icon)
+        except:
+            pass  # Continue without icon if there's any issue
+        self.manager_schedules = {}
+        self.start_date = None
+        self.end_date = None
+        self.file_path = None
+        self.show_inputs()
+        
+    def show_inputs(self):
+        tk.Button(self.root, text="Create Template Files", command=self.create_templates, bg="#9C27B0", fg="white", width=20).pack(pady=10)
+        
+        tk.Label(self.root, text="NPT Input Excel File:", font=("Arial", 10)).pack(pady=10)
+        tk.Button(self.root, text="Browse Excel File", command=self.load_excel, bg="#FF9800", fg="white", width=15).pack(pady=5)
+        
+        tk.Label(self.root, text="Find Availability Between Start Date:", font=("Arial", 10)).pack(pady=10)
+        self.start_entry = DateEntry(self.root, width=20, date_pattern='yyyy-mm-dd', firstweekday='sunday')
+        self.start_entry.pack()
+        
+        tk.Label(self.root, text="Find Availability Between End Date:", font=("Arial", 10)).pack(pady=10)
+        self.end_entry = DateEntry(self.root, width=20, date_pattern='yyyy-mm-dd', firstweekday='sunday')
+        self.end_entry.pack()
+        
+        tk.Label(self.root, text="TM Schedules CSV (TM,Start,End):", font=("Arial", 10)).pack(pady=10)
+        tk.Button(self.root, text="Browse CSV", command=self.load_csv, bg="#2196F3", fg="white", width=15).pack(pady=5)
+        
+        tk.Button(self.root, text="Generate", command=self.generate_meetings, bg="#4CAF50", fg="white", width=15).pack(pady=20)
+    
+    def get_unique_filename(self, base_path):
+        if not os.path.exists(base_path):
+            return base_path
+        
+        dir_name = os.path.dirname(base_path)
+        base_name = os.path.basename(base_path)
+        name, ext = os.path.splitext(base_name)
+        
+        counter = 1
+        while True:
+            new_path = os.path.join(dir_name, f"{name}({counter}){ext}")
+            if not os.path.exists(new_path):
+                return new_path
+            counter += 1
+    
+    def create_templates(self):
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        
+        # Create TM Schedules CSV template
+        csv_path = self.get_unique_filename(os.path.join(script_dir, "tm_schedules_template.csv"))
+        csv_content = "TM,Start,End,Sun,Mon,Tue,Wed,Thu,Fri,Sat\nmanager1,09:00,17:00,1,1,1,1,1,1,0\nmanager2,08:30,16:30,0,1,1,1,1,1,0\n"
+        with open(csv_path, 'w') as f:
+            f.write(csv_content)
+        
+        # Create NPT Input Excel template
+        excel_path = self.get_unique_filename(os.path.join(script_dir, "NPT_Input_Template.xlsx"))
+        
+        extract_data = {
+            'Vertical': ['Sample'], 'Region': ['Sample'], 'Country': ['Sample'], 'Site': ['Sample'],
+            'Planning Group': ['Sample'], 'Staffing Workgroup': ['Sample'], 'CSA Login': ['agent1'],
+            'TM': ['manager1'], 'GM': ['gm1'], 'OM': ['om1'], 'Workgroup': ['WG1'],
+            'Week': [50], 'Start': ['07:00'], 'End': ['16:00'],
+            'SUN': [1], 'MON': [1], 'TUE': [1], 'WED': [1], 'THU': [1], 'FRI': [1], 'SAT': [0],
+            'Employee Type': ['FTE'], 'Tenure Months': [12], 'Language Label': ['English'],
+            'Timezone': ['America/Mexico_City']
+        }
+        
+        meeting_data = {
+            'Meeting Subject': ['Team Meeting', '1-on-1', 'Team Meeting', 'Training', 'Training', 'Team Meeting'],
+            'Meeting Name': ['Monthly Meeting-[TM]', '1on1 -[TM]', 'Mon-huddle [TM]', 'ILT MX [TM]', 'SDL MX [TM]', 'Weekly Meeting-[TM]'],
+            'Host Login': ['[TM]', '[TM]', '[TM]', '[TM]', '[TM]', '[TM]'],
+            'Group NPT': ['Yes', 'No', 'Yes', 'Yes', 'Yes', 'Yes'],
+            'Find Availability Between Start Date': ['', '', '', '', '', ''],
+            'Find Availability Between End Date': ['', '', '', '', '', ''],
+            'Host Start Time': ['', '', '', '', '', ''],
+            'Host End Time': ['', '', '', '', '', ''],
+            'Timezone': ['America/Mexico_City', 'America/Mexico_City', 'America/Mexico_City', 'America/Mexico_City', 'America/Mexico_City', 'America/Mexico_City'],
+            'Duration': [60, 30, 15, 60, 30, 60],
+            'Minimum HC Per Group': [3, '', 3, 3, 3, 3],
+            'Avoid on Days': ['', '', '', '', '', '']
+        }
+        
+        user_data = {
+            'User Login': ['agent1'],
+            'Meeting Name': ['Monthly Meeting-manager1'],
+            'Workgroup': ['WG1']
+        }
+        
+        # Data validation options (exact from template)
+        site_data = ['VCSMEX', 'VCSCOL', 'VCSBRA', 'CR-VCC']
+        timezone_data = ['America/Mexico_City', 'America/Bogota', 'America/Sao_Paulo', 'America/Costa_Rica']
+        activities_data = ['Sun-huddle [TM]', 'Mon-huddle [TM]', 'Tue-huddle [TM]', 'Wed-huddle [TM]', 'Thu-huddle [TM]', 'Fri-huddle [TM]', 'Sat-huddle [TM]', 'SDL Training [TM]', 'ILT Training [TM]', 'Monthly Meeting-[TM]', 'Weekly Meeting-[TM]', '1on1 -[TM]']
+        avoid_days_data = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun,Mon', 'Sun,Tue', 'Sun,Wed', 'Sun,Thu', 'Sun,Fri', 'Sun,Sat', 'Mon,Tue', 'Mon,Wed', 'Mon,Thu', 'Mon,Fri', 'Mon,Sat', 'Tue,Wed', 'Tue,Thu', 'Tue,Fri', 'Tue,Sat', 'Wed,Thu', 'Wed,Fri', 'Wed,Sat', 'Thu,Fri', 'Thu,Sat', 'Fri,Sat', 'Sun,Mon,Tue', 'Sun,Mon,Wed', 'Sun,Mon,Thu', 'Sun,Mon,Fri', 'Sun,Mon,Sat', 'Sun,Tue,Wed', 'Sun,Tue,Thu', 'Sun,Tue,Fri', 'Sun,Tue,Sat', 'Sun,Wed,Thu', 'Sun,Wed,Fri', 'Sun,Wed,Sat', 'Sun,Thu,Fri', 'Sun,Thu,Sat', 'Sun,Fri,Sat', 'Mon,Tue,Wed', 'Mon,Tue,Thu', 'Mon,Tue,Fri', 'Mon,Tue,Sat', 'Mon,Wed,Thu', 'Mon,Wed,Fri', 'Mon,Wed,Sat', 'Mon,Thu,Fri', 'Mon,Thu,Sat', 'Mon,Fri,Sat', 'Tue,Wed,Thu', 'Tue,Wed,Fri', 'Tue,Wed,Sat', 'Tue,Thu,Fri', 'Tue,Thu,Sat', 'Tue,Fri,Sat', 'Wed,Thu,Fri', 'Wed,Thu,Sat', 'Wed,Fri,Sat', 'Thu,Fri,Sat', 'Sun,Mon,Tue,Wed', 'Sun,Mon,Tue,Thu', 'Sun,Mon,Tue,Fri', 'Sun,Mon,Tue,Sat', 'Sun,Mon,Wed,Thu', 'Sun,Mon,Wed,Fri', 'Sun,Mon,Wed,Sat', 'Sun,Mon,Thu,Fri', 'Sun,Mon,Thu,Sat', 'Sun,Mon,Fri,Sat', 'Sun,Tue,Wed,Thu', 'Sun,Tue,Wed,Fri', 'Sun,Tue,Wed,Sat', 'Sun,Tue,Thu,Fri', 'Sun,Tue,Thu,Sat', 'Sun,Tue,Fri,Sat', 'Sun,Wed,Thu,Fri', 'Sun,Wed,Thu,Sat', 'Sun,Wed,Fri,Sat', 'Sun,Thu,Fri,Sat', 'Mon,Tue,Wed,Thu', 'Mon,Tue,Wed,Fri', 'Mon,Tue,Wed,Sat', 'Mon,Tue,Thu,Fri', 'Mon,Tue,Thu,Sat', 'Mon,Tue,Fri,Sat', 'Mon,Wed,Thu,Fri', 'Mon,Wed,Thu,Sat', 'Mon,Wed,Fri,Sat', 'Mon,Thu,Fri,Sat', 'Tue,Wed,Thu,Fri', 'Tue,Wed,Thu,Sat', 'Tue,Wed,Fri,Sat', 'Tue,Thu,Fri,Sat', 'Wed,Thu,Fri,Sat', 'Sun,Mon,Tue,Wed,Thu', 'Sun,Mon,Tue,Wed,Fri', 'Sun,Mon,Tue,Wed,Sat', 'Sun,Mon,Tue,Thu,Fri', 'Sun,Mon,Tue,Thu,Sat', 'Sun,Mon,Tue,Fri,Sat', 'Sun,Mon,Wed,Thu,Fri', 'Sun,Mon,Wed,Thu,Sat', 'Sun,Mon,Wed,Fri,Sat', 'Sun,Mon,Thu,Fri,Sat', 'Sun,Tue,Wed,Thu,Fri', 'Sun,Tue,Wed,Thu,Sat', 'Sun,Tue,Wed,Fri,Sat', 'Sun,Tue,Thu,Fri,Sat', 'Sun,Wed,Thu,Fri,Sat', 'Mon,Tue,Wed,Thu,Fri', 'Mon,Tue,Wed,Thu,Sat', 'Mon,Tue,Wed,Fri,Sat', 'Mon,Tue,Thu,Fri,Sat', 'Mon,Wed,Thu,Fri,Sat', 'Tue,Wed,Thu,Fri,Sat', 'Sun,Mon,Tue,Wed,Thu,Fri', 'Sun,Mon,Tue,Wed,Thu,Sat', 'Sun,Mon,Tue,Wed,Fri,Sat', 'Sun,Mon,Tue,Thu,Fri,Sat', 'Sun,Mon,Wed,Thu,Fri,Sat', 'Sun,Tue,Wed,Thu,Fri,Sat', 'Mon,Tue,Wed,Thu,Fri,Sat', 'Sun,Mon,Tue,Wed,Thu,Fri,Sat']
+        
+        # Pad lists to same length
+        max_len = max(len(site_data), len(timezone_data), len(activities_data), len(avoid_days_data))
+        site_data += [''] * (max_len - len(site_data))
+        timezone_data += [''] * (max_len - len(timezone_data))
+        activities_data += [''] * (max_len - len(activities_data))
+        
+        validation_data = {
+            'Site': site_data,
+            'Time zone': timezone_data,
+            'Activities Name': activities_data,
+            'Avoid Days': avoid_days_data
+        }
+        
+        with pd.ExcelWriter(excel_path, engine='openpyxl') as writer:
+            pd.DataFrame(extract_data).to_excel(writer, sheet_name='Extract', index=False)
+            pd.DataFrame(meeting_data).to_excel(writer, sheet_name='Meeting Details', index=False)
+            pd.DataFrame(user_data).to_excel(writer, sheet_name='User Details', index=False)
+            pd.DataFrame(validation_data).to_excel(writer, sheet_name='Data Validation', index=False)
+        
+        # Add data validation
+        wb = openpyxl.load_workbook(excel_path)
+        from openpyxl.worksheet.datavalidation import DataValidation
+        
+        # Extract sheet validations
+        extract_ws = wb['Extract']
+        site_val = DataValidation(type="list", formula1="'Data Validation'!$A$2:$A$5")
+        extract_ws.add_data_validation(site_val)
+        site_val.add('D2:D1000')
+        
+        timezone_val = DataValidation(type="list", formula1="'Data Validation'!$B$2:$B$5")
+        extract_ws.add_data_validation(timezone_val)
+        timezone_val.add('Y2:Y1000')
+        
+        # Meeting Details sheet validations
+        meeting_ws = wb['Meeting Details']
+        activity_val = DataValidation(type="list", formula1="'Data Validation'!$C$2:$C$13")
+        meeting_ws.add_data_validation(activity_val)
+        activity_val.add('B2:B1000')
+        
+        timezone_val2 = DataValidation(type="list", formula1="'Data Validation'!$B$2:$B$5")
+        meeting_ws.add_data_validation(timezone_val2)
+        timezone_val2.add('I2:I1000')
+        
+        avoid_val = DataValidation(type="list", formula1="'Data Validation'!$D$2:$D$128")
+        meeting_ws.add_data_validation(avoid_val)
+        avoid_val.add('L2:L1000')
+        
+        # Add Group NPT formula (column D) - only 1on1 is No, rest are Yes
+        for row in range(2, 1001):
+            meeting_ws[f'D{row}'] = f'=IF(ISERROR(FIND("1on1",B{row}))=FALSE,"No","Yes")'
+        
+        wb.save(excel_path)
+        
+        messagebox.showinfo("Success", f"Template files created:\n{csv_path}\n{excel_path}")
+    
+    def load_excel(self):
+        from tkinter import filedialog
+        self.file_path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx")])
+        if self.file_path:
+            # Validate the Excel file
+            try:
+                extract_df = pd.read_excel(self.file_path, sheet_name="Extract", header=0)
+                
+                # Check for duplicate logins in same week
+                duplicates = extract_df.groupby(['CSA Login', 'Week']).size()
+                duplicate_logins = duplicates[duplicates > 1].index.get_level_values(0).unique().tolist()
+                
+                # Check for graveyard schedules (crossing midnight) in CSA data
+                graveyard_logins = []
+                for _, row in extract_df.iterrows():
+                    try:
+                        # Check if there are time columns in extract (unlikely but possible)
+                        if 'Start Time' in row and 'End Time' in row:
+                            start_time = datetime.strptime(str(row['Start Time']), '%H:%M').time()
+                            end_time = datetime.strptime(str(row['End Time']), '%H:%M').time()
+                            if start_time > end_time:
+                                graveyard_logins.append(row['CSA Login'])
+                    except:
+                        pass
+                
+                graveyard_logins = list(set(graveyard_logins))
+                
+                # Show warnings
+                warnings = []
+                if duplicate_logins:
+                    warnings.append(f"Duplicate logins found (multiple schedules same week): {', '.join(duplicate_logins)}")
+                if graveyard_logins:
+                    warnings.append(f"Graveyard schedules detected: {', '.join(graveyard_logins)}")
+                
+                if warnings:
+                    messagebox.showwarning("Data Validation Warnings", "\n\n".join(warnings) + "\n\nPlease review these entries. You can still proceed but may encounter errors.")
+                
+            except Exception as e:
+                messagebox.showerror("Error", f"Could not validate Excel file: {e}")
+            
+            messagebox.showinfo("Loaded", f"Excel file loaded: {os.path.basename(self.file_path)}")
+    
+    def load_csv(self):
+        from tkinter import filedialog
+        csv_path = filedialog.askopenfilename(filetypes=[("CSV files", "*.csv")])
+        if csv_path:
+            schedule_df = pd.read_csv(csv_path)
+            for _, row in schedule_df.iterrows():
+                self.manager_schedules[row.iloc[0]] = {
+                    "start": row.iloc[1], 
+                    "end": row.iloc[2],
+                    "sun": int(row.iloc[3]) if len(row) > 3 else 1,
+                    "mon": int(row.iloc[4]) if len(row) > 4 else 1,
+                    "tue": int(row.iloc[5]) if len(row) > 5 else 1,
+                    "wed": int(row.iloc[6]) if len(row) > 6 else 1,
+                    "thu": int(row.iloc[7]) if len(row) > 7 else 1,
+                    "fri": int(row.iloc[8]) if len(row) > 8 else 1,
+                    "sat": int(row.iloc[9]) if len(row) > 9 else 1
+                }
+            
+            # Check for graveyard schedules in TM schedules and TM mismatch
+            graveyard_tms = []
+            for tm, schedule in self.manager_schedules.items():
+                try:
+                    start_time = datetime.strptime(str(schedule["start"]), '%H:%M').time()
+                    end_time = datetime.strptime(str(schedule["end"]), '%H:%M').time()
+                    if start_time > end_time:
+                        graveyard_tms.append(tm)
+                except:
+                    pass
+            
+            # Check TM mismatch if Excel file is already loaded
+            if self.file_path:
+                try:
+                    extract_df = pd.read_excel(self.file_path, sheet_name="Extract", header=0)
+                    tm_column = [col for col in extract_df.columns if "TM" in str(col).upper()][0]
+                    extract_tms = set(extract_df[tm_column].dropna().unique())
+                    schedule_tms = set(self.manager_schedules.keys())
+                    
+                    missing_in_schedule = extract_tms - schedule_tms
+                    missing_in_extract = schedule_tms - extract_tms
+                    
+                    warnings = []
+                    if missing_in_schedule:
+                        warnings.append(f"TMs in Extract but missing in Schedule: {', '.join(missing_in_schedule)}")
+                    if missing_in_extract:
+                        warnings.append(f"TMs in Schedule but missing in Extract: {', '.join(missing_in_extract)}")
+                    if graveyard_tms:
+                        warnings.append(f"TMs with graveyard schedules: {', '.join(graveyard_tms)}")
+                    
+                    if warnings:
+                        messagebox.showwarning("Schedule Validation Warnings", "\n\n".join(warnings))
+                except:
+                    pass
+            
+            messagebox.showinfo("Loaded", f"Loaded schedules for {len(self.manager_schedules)} managers")
+    
+    def generate_meetings(self):
+        if not self.file_path:
+            messagebox.showerror("Error", "Please select NPT Input Excel file first")
+            return
+        
+        self.start_date = self.start_entry.get()
+        self.end_date = self.end_entry.get()
+        
+        if not self.manager_schedules:
+            messagebox.showerror("Error", "Please load TM schedules CSV first")
+            return
+        
+        extract_df = pd.read_excel(self.file_path, sheet_name="Extract", header=0)
+        meeting_details_df = pd.read_excel(self.file_path, sheet_name="Meeting Details")
+        tm_column = [col for col in extract_df.columns if "TM" in str(col).upper()][0]
+        unique_tms = extract_df[tm_column].dropna().unique()
+        
+        timezone_column = "Timezone"
+        
+        meetings = []
+        # FIXED: Sunday-based weekday mapping (Sunday=0, Monday=1, etc.)
+        day_map = {"Mon": ("mon", "MON", 1), "Tue": ("tue", "TUE", 2), "Wed": ("wed", "WED", 3), 
+                   "Thu": ("thu", "THU", 4), "Fri": ("fri", "FRI", 5), "Sat": ("sat", "SAT", 6), "Sun": ("sun", "SUN", 0)}
+        
+        start_dt = datetime.strptime(self.start_date, '%Y-%m-%d')
+        end_dt = datetime.strptime(self.end_date, '%Y-%m-%d')
+        
+        training_meetings_added = set()
+        
+        # Check for missing TMs and show single consolidated message
+        missing_tms = [tm for tm in unique_tms if tm not in self.manager_schedules]
+        if missing_tms:
+            messagebox.showwarning("Missing TM Schedules", f"No schedules found for TMs: {', '.join(missing_tms)}\nThese will be skipped.")
+        
+        for tm in unique_tms:
+            if tm not in self.manager_schedules:
+                continue
+            
+            tm_data = extract_df[extract_df[tm_column] == tm]
+            unique_weeks = tm_data['Week'].dropna().unique()
+            all_team_members = tm_data["CSA Login"].dropna().unique().tolist()
+            timezone = tm_data[timezone_column].iloc[-1] if len(tm_data) > 0 else ""
+            
+            for week in unique_weeks:
+                week_data = tm_data[tm_data['Week'] == week]
+                team_members = week_data["CSA Login"].dropna().tolist()
+                
+                for _, meeting in meeting_details_df.iterrows():
+                    meeting_name = str(meeting['Meeting Name']).replace("[TM]", tm)
+                    
+                    is_huddle = "huddle" in meeting_name.lower()
+                    is_weekly = "weekly meeting" in meeting_name.lower()
+                    is_1on1 = "1on1" in meeting_name.lower()
+                    is_training = "training" in meeting_name.lower()
+                    
+                    # Handle weekly meetings (generate one per week with week-specific dates)
+                    if is_weekly:
+                        weekly_name_with_week = meeting_name.replace("[TM]", tm) + f" WK{int(week)}"
+                        week_start_date, week_end_date = self._get_week_date_range(int(week), start_dt.year)
+                        
+                        # Only generate if week overlaps with selected date range
+                        if week_end_date >= start_dt and week_start_date <= end_dt:
+                            meeting_dict = {
+                                "Meeting Subject": self._get_meeting_subject(weekly_name_with_week),
+                                "Meeting Name": weekly_name_with_week,
+                                "Host Login": tm,
+                                "Group NPT": "Yes",
+                                "Find Availability Between Start Date": max(week_start_date, start_dt).strftime('%d/%m/%Y'),
+                                "Find Availability Between End Date": min(week_end_date, end_dt).strftime('%d/%m/%Y'),
+                                "Host Start Time": datetime.strptime(str(self.manager_schedules[tm]["start"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["start"]).startswith('0') else str(self.manager_schedules[tm]["start"]),
+                                "Host End Time": datetime.strptime(str(self.manager_schedules[tm]["end"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["end"]).startswith('0') else str(self.manager_schedules[tm]["end"]),
+                                "Timezone": timezone,
+                                "Duration": meeting['Duration'] if pd.notna(meeting['Duration']) else "",
+                                "Minimum HC Per Group": meeting['Minimum HC Per Group'] if pd.notna(meeting['Minimum HC Per Group']) else "",
+                                "Avoid on Days": self._get_manager_days_off(tm),
+                                "Attendees": ", ".join(team_members)
+                            }
+                            meetings.append(meeting_dict)
+                        continue
+                    
+                    if is_huddle:
+                        for day_prefix, (day_key, col_name, weekday_num) in day_map.items():
+                            if day_prefix in meeting_name:
+                                if self.manager_schedules[tm][day_key] == 0:
+                                    continue
+                                
+                                current = start_dt
+                                while current <= end_dt:
+                                    # FIXED: Convert Python weekday (Mon=0) to Sunday-based (Sun=0)
+                                    current_weekday_sunday_based = (current.weekday() + 1) % 7
+                                    
+                                    # Simple Sunday-based week calculation
+                                    # Find the Sunday that starts the week containing current date
+                                    days_since_sunday = (current.weekday() + 1) % 7
+                                    week_start_sunday = current - timedelta(days=days_since_sunday)
+                                    
+                                    # Determine which year this week belongs to
+                                    # If week starts in December but current date is in January, it's next year's week 1
+                                    if week_start_sunday.year < current.year:
+                                        # This is week 1 of current year
+                                        current_week = 1
+                                    elif week_start_sunday.year > current.year:
+                                        # This shouldn't happen with our logic, but handle it
+                                        current_week = 52  # Default to last week of current year
+                                    else:
+                                        # Week starts in same year as current date
+                                        jan1 = datetime(current.year, 1, 1)
+                                        jan1_days_since_sunday = (jan1.weekday() + 1) % 7
+                                        jan1_week_start = jan1 - timedelta(days=jan1_days_since_sunday)
+                                        current_week = ((week_start_sunday - jan1_week_start).days // 7) + 1
+                                        
+                                        # If week number > 52, it's week 1 of next year
+                                        if current_week > 52:
+                                            current_week = 1
+                                    
+                                    if current_weekday_sunday_based == weekday_num and current_week == week:
+                                        huddle_date = current.strftime('%d/%m/%Y')
+                                        huddle_name_with_week = meeting_name.replace("[TM]", tm) + f" WK{int(week)}"
+                                        
+                                        attendees = [csa for csa in team_members 
+                                                   if week_data[week_data['CSA Login'] == csa][col_name].iloc[0] == 1]
+                                        
+                                        if len(attendees) > 0:
+                                            meeting_dict = {
+                                                "Meeting Subject": self._get_meeting_subject(huddle_name_with_week),
+                                                "Meeting Name": huddle_name_with_week,
+                                                "Host Login": tm,
+                                                "Group NPT": "Yes",
+                                                "Find Availability Between Start Date": self._get_huddle_start_date(current, tm),
+                                                "Find Availability Between End Date": self._get_huddle_end_date(current, tm),
+                                                "Host Start Time": datetime.strptime(str(self.manager_schedules[tm]["start"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["start"]).startswith('0') else str(self.manager_schedules[tm]["start"]),
+                                                "Host End Time": datetime.strptime(str(self.manager_schedules[tm]["end"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["end"]).startswith('0') else str(self.manager_schedules[tm]["end"]),
+                                                "Timezone": timezone,
+                                                "Duration": meeting['Duration'] if pd.notna(meeting['Duration']) else "",
+                                                "Minimum HC Per Group": meeting['Minimum HC Per Group'] if pd.notna(meeting['Minimum HC Per Group']) else "",
+                                                "Avoid on Days": meeting['Avoid on Days'] if pd.notna(meeting['Avoid on Days']) else "",
+                                                "Attendees": ", ".join(attendees)
+                                            }
+                                            meetings.append(meeting_dict)
+                                    
+                                    current += timedelta(days=1)
+                                break
+                        continue
+                    
+                    # All non-huddle, non-weekly meetings only appear once per interval
+                    meeting_key = (tm, meeting_name)
+                    if meeting_key in training_meetings_added:
+                        continue
+                    training_meetings_added.add(meeting_key)
+                    
+                    meeting_dict = {
+                        "Meeting Subject": self._get_meeting_subject(meeting_name),
+                        "Meeting Name": meeting_name,
+                        "Host Login": tm,
+                        "Group NPT": "No" if is_1on1 else "Yes",
+                        "Find Availability Between Start Date": self._get_availability_start_date(tm),
+                        "Find Availability Between End Date": self._get_availability_end_date(tm),
+                        "Host Start Time": datetime.strptime(str(self.manager_schedules[tm]["start"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["start"]).startswith('0') else str(self.manager_schedules[tm]["start"]),
+                        "Host End Time": datetime.strptime(str(self.manager_schedules[tm]["end"]), '%H:%M').strftime('%H:%M').lstrip('0').replace(':0', ':') if str(self.manager_schedules[tm]["end"]).startswith('0') else str(self.manager_schedules[tm]["end"]),
+                        "Timezone": timezone,
+                        "Duration": meeting['Duration'] if pd.notna(meeting['Duration']) else "",
+                        "Minimum HC Per Group": meeting['Minimum HC Per Group'] if pd.notna(meeting['Minimum HC Per Group']) else "",
+                        "Avoid on Days": self._get_manager_days_off(tm) if ("Team Meeting" in self._get_meeting_subject(meeting_name) or "1-on-1" in self._get_meeting_subject(meeting_name)) else (meeting['Avoid on Days'] if pd.notna(meeting['Avoid on Days']) else "")
+                    }
+                    
+                    meeting_dict["Attendees"] = ", ".join(all_team_members)
+                    
+                    meetings.append(meeting_dict)
+        
+        output_df = pd.DataFrame(meetings)
+        
+        # Create User Details tab
+        user_details = []
+        for _, meeting_row in output_df.iterrows():
+            if pd.notna(meeting_row.get('Attendees')):
+                attendees = meeting_row['Attendees'].split(', ')
+                for attendee in attendees:
+                    workgroup = extract_df[extract_df['CSA Login'] == attendee]['Workgroup'].iloc[0] if len(extract_df[extract_df['CSA Login'] == attendee]) > 0 else ""
+                    user_details.append({
+                        "User Login": attendee,
+                        "Meeting Name": meeting_row['Meeting Name'],
+                        "WorkGroup": workgroup
+                    })
+        
+        user_details_df = pd.DataFrame(user_details)
+        
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        output_file = os.path.join(os.path.dirname(self.file_path), f"Generated_Meetings_{timestamp}.xlsx")
+        
+        with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
+            output_df.to_excel(writer, sheet_name='Meeting Details', index=False)
+            user_details_df.to_excel(writer, sheet_name='User Details', index=False)
+        
+        # Apply time formatting using openpyxl
+        from openpyxl import load_workbook
+        from openpyxl.styles import NamedStyle
+        
+        wb = load_workbook(output_file)
+        ws = wb['Meeting Details']
+        
+        # Create time style with AM/PM format
+        time_style = NamedStyle(name='time_format_ampm', number_format='h:mm AM/PM')
+        
+        # Apply formatting to columns G and H
+        for row in range(2, len(output_df) + 2):  # Start from row 2 (after header)
+            start_time_str = output_df.iloc[row-2]['Host Start Time']
+            end_time_str = output_df.iloc[row-2]['Host End Time']
+            
+            if start_time_str and start_time_str != '':
+                try:
+                    # Parse time and convert to Excel time format
+                    start_time = datetime.strptime(start_time_str, '%H:%M').time()
+                    start_excel_time = (start_time.hour + start_time.minute/60) / 24
+                    ws.cell(row=row, column=7, value=start_excel_time).style = time_style  # Column G
+                except:
+                    pass
+                    
+            if end_time_str and end_time_str != '':
+                try:
+                    # Parse time and convert to Excel time format
+                    end_time = datetime.strptime(end_time_str, '%H:%M').time()
+                    end_excel_time = (end_time.hour + end_time.minute/60) / 24
+                    ws.cell(row=row, column=8, value=end_excel_time).style = time_style  # Column H
+                except:
+                    pass
+        
+        wb.save(output_file)
+        
+        messagebox.showinfo("Success", f"Generated {len(meetings)} meetings for {len(unique_tms)} Team Managers\nSaved to {output_file}")
+        self.root.destroy()
+    
+    def _is_graveyard_schedule(self, tm):
+        """Check if TM has graveyard schedule (crosses midnight)"""
+        if tm not in self.manager_schedules:
+            return False
+        try:
+            start_time = datetime.strptime(str(self.manager_schedules[tm]["start"]), '%H:%M').time()
+            end_time = datetime.strptime(str(self.manager_schedules[tm]["end"]), '%H:%M').time()
+            return start_time > end_time
+        except:
+            return False
+    
+    def _get_availability_start_date(self, tm):
+        """Get start date for availability, considering graveyard schedules"""
+        start_date = datetime.strptime(self.start_date, '%Y-%m-%d')
+        return start_date.strftime('%d/%m/%Y')
+    
+    def _get_availability_end_date(self, tm):
+        """Get end date for availability, considering graveyard schedules"""
+        end_date = datetime.strptime(self.end_date, '%Y-%m-%d')
+        if self._is_graveyard_schedule(tm):
+            # For graveyard schedules, extend end date by one day
+            end_date = end_date + timedelta(days=1)
+        return end_date.strftime('%d/%m/%Y')
+    
+    def _get_huddle_start_date(self, current_date, tm):
+        """Get huddle start date, considering graveyard schedules"""
+        return current_date.strftime('%d/%m/%Y')
+    
+    def _get_huddle_end_date(self, current_date, tm):
+        """Get huddle end date, considering graveyard schedules"""
+        if self._is_graveyard_schedule(tm):
+            # For graveyard schedules, huddle ends next day
+            end_date = current_date + timedelta(days=1)
+            return end_date.strftime('%d/%m/%Y')
+        return current_date.strftime('%d/%m/%Y')
+    
+    def _get_manager_days_off(self, tm):
+        """Get manager's days off in format 'ddd, ddd'"""
+        if tm not in self.manager_schedules:
+            return ""
+        day_names = [("sun", "Sun"), ("mon", "Mon"), ("tue", "Tue"), ("wed", "Wed"), ("thu", "Thu"), ("fri", "Fri"), ("sat", "Sat")]
+        days_off = [name for key, name in day_names if self.manager_schedules[tm][key] == 0]
+        return ", ".join(days_off)
+    
+    def _get_week_date_range(self, week_number, year):
+        """Get start and end dates for a specific week number"""
+        jan1 = datetime(year, 1, 1)
+        jan1_days_since_sunday = (jan1.weekday() + 1) % 7
+        jan1_week_start = jan1 - timedelta(days=jan1_days_since_sunday)
+        
+        week_start = jan1_week_start + timedelta(weeks=week_number - 1)
+        week_end = week_start + timedelta(days=6)
+        
+        return week_start, week_end
+    
+    def _get_meeting_subject(self, meeting_name):
+        """Determine meeting subject based on meeting name"""
+        meeting_name_lower = meeting_name.lower()
+        
+        if "monthly meeting" in meeting_name_lower or "weekly meeting" in meeting_name_lower or "huddle" in meeting_name_lower:
+            return "Team Meeting"
+        elif "1on1" in meeting_name_lower:
+            return "1-on-1"
+        elif "ilt" in meeting_name_lower or "sdl" in meeting_name_lower:
+            return "Training"
+        else:
+            return "Team Meeting"  # Default fallback
+    
+    def run(self):
+        self.root.mainloop()
+
+app = MeetingGenerator()
+app.run()
